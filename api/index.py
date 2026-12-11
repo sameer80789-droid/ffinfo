@@ -398,12 +398,18 @@ def _describe_resp(content):
 def major_login(payload, login_url, release_version, region=""):
     url = f"{login_url.rstrip('/')}/MajorLogin"
     req_headers = {
-        "Accept": "*/*", "Authorization": "Bearer ",
+        "Accept": "*/*",
+        "Accept-Encoding": "deflate, gzip",
         "Content-Type": "application/x-www-form-urlencoded",
         "ReleaseVersion": f"{release_version}",
         "User-Agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
-        "X-GA": "v1 1", "X-GA-SV": str(int(time.time())),
+        "X-GA": "v1 1",
+        # X-GA-SV is the game SDK/server-version identifier, not a timestamp.
+        # Sending the current Unix time can make the login gateway return a
+        # non-protobuf binary response (HTTP 200 but no JWT).
+        "X-GA-SV": os.environ.get("FF_X_GA_SV", "1790603268"),
         "X-Unity-Version": "2018.4.12f1",
+        "Expect": "100-continue",
     }
     try:
         r = _http.post(url, headers=req_headers, data=payload, timeout=TIMEOUT_MAJOR)
