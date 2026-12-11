@@ -413,18 +413,19 @@ def major_login(payload, login_url, release_version, region=""):
             _login_errors[region] = why
             return None
         content = r.content
-        best = None; best_score = -1
-        for offset in [0, 64, 48, 32, 80, 16, 128, 8, 96, 60, 56, 40, 24, 20, 12, 4]:
-            if offset >= len(content): continue
+        best = None
+        # OB55 responses may include a variable-length transport prefix. Scan each
+        # possible starting byte instead of relying on a small list of offsets.
+        for offset in range(min(128, len(content))):
             cand = decode_protobuf(content[offset:])
-            if not cand: continue
-            has_jwt = "8" in cand
-            has_url = "10" in cand
-            score = len(cand) + (100 if has_jwt else 0) + (50 if has_url else 0)
-            if score > best_score:
-                best = cand; best_score = score
-            if has_jwt and has_url: break
-        if best and "8" in best:
+            if not cand:
+                continue
+            # A valid MajorLoginRes must contain both the account ID (field 1)
+            # and JWT (field 8); this avoids accepting an unrelated protobuf.
+            if "1" in cand and "8" in cand:
+                best = cand
+                break
+        if best and "1" in best and "8" in best:
             _login_errors.pop(region, None)
             return {str(k): {"data": v} for k, v in best.items()}
         why = f"HTTP 200 but no JWT in reply: {_describe_resp(content)}"
@@ -641,6 +642,9 @@ def get_session(region, force=False):
             _set_cooldown(region)
             if _throttle_left() > 0:
                 return None, None, f"Garena rate limit (429) - retry in {int(_throttle_left())}s"
+            detail = _login_errors.get(region)
+            if detail:
+                return None, None, detail
             return None, None, "MajorLogin failed" if token_ok else "Auth failed"
 
         jwt = res["8"]["data"] if isinstance(res["8"], dict) else res["8"]
