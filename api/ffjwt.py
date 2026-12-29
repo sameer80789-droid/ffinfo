@@ -583,7 +583,8 @@ ALLOWED_PATHS = {
 class handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, fmt, *args):  # keep Vercel logs clean
+    def log_message(self, fmt, *args):
+        # Never log request URLs: credentials must not leak from query strings.
         pass
 
     def _send(self, status, obj):
@@ -591,75 +592,75 @@ class handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         try:
             self.wfile.write(body)
         except Exception:
             pass
 
+    def _authorized(self):
+        expected = os.environ.get("API_KEY", "")
+        if not expected:
+            return False
+        supplied = self.headers.get("X-API-Key", "")
+        auth = self.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            supplied = auth[7:].strip()
+        return bool(supplied) and __import__("hmac").compare_digest(supplied, expected)
+
     def do_OPTIONS(self):
-        self._send(200, {"ok": True})
+        self._send(405, {"status": "error", "message": "method not allowed"})
 
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
-        params = parse_qs(parsed.query)
-        uid = (params.get("uid") or params.get("UID") or [""])[0].strip()
-        password = (params.get("password") or params.get("pass") or params.get("pw") or [""])[0]
-        if not uid and not password:
-            if path in ALLOWED_PATHS:
-                self._send(200, {
-                    "status": "ok",
-                    "service": "ff-ob56-jwt-api",
-                    "usage": "GET /api/token?uid=<guest_uid>&password=<guest_password>",
-                    "release_version": os.environ.get("FF_RELEASE_VERSION") or "OB56",
-                })
-                return
-            self._send(404, {"status": "error", "message": "not found; use /api/token?uid=...&password=..."})
+        if path in ("/health", "/api/health"):
+            self._send(200, {"status": "ok", "service": "ff-ob56-jwt-api"})
             return
-        if path not in ALLOWED_PATHS and not path.startswith("/api/"):
-            self._send(404, {"status": "error", "message": "not found; use /api/token?uid=...&password=..."})
+        if path in ALLOWED_PATHS or path.startswith("/api/"):
+            self._send(405, {
+                "status": "error",
+                "message": "use POST with JSON body; credentials in query strings are not accepted",
+            })
             return
-        result, status = generate_token(uid, password)
-        self._send(status, result)
+        self._send(404, {"status": "error", "message": "not found"})
 
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path.rstrip("/") or "/"
+        if path not in ALLOWED_PATHS and not path.startswith("/api/"):
+            self._send(404, {"status": "error", "message": "not found"})
+            return
+
+        if not self._authorized():
+            self._send(401, {"status": "error", "message": "missing or invalid API key"})
+            return
+
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        raw = self.rfile.read(length) if length > 0 else b""
-        uid = ""
-        password = ""
-        ctype = (self.headers.get("Content-Type") or "").lower()
-        if "application/json" in ctype:
-            try:
-                j = json.loads(raw.decode("utf-8", "replace") or "{}")
-                if isinstance(j, dict):
-                    uid = str(j.get("uid") or j.get("UID") or "").strip()
-                    password = str(j.get("password") or j.get("pass") or j.get("pw") or "")
-            except Exception:
-                pass
-        else:
-            try:
-                form = parse_qs(raw.decode("utf-8", "replace"))
-                uid = (form.get("uid") or [""])[0].strip()
-                password = (form.get("password") or form.get("pass") or form.get("pw") or [""])[0]
-            except Exception:
-                pass
-        q = parse_qs(parsed.query)
-        if not uid:
-            uid = (q.get("uid") or [""])[0].strip()
-        if not password:
-            password = (q.get("password") or q.get("pass") or q.get("pw") or [""])[0]
-        if path not in ALLOWED_PATHS and not path.startswith("/api/"):
-            self._send(404, {"status": "error", "message": "not found; use /api/token"})
+        if length <= 0 or length > 16384:
+            self._send(400, {"status": "error", "message": "request body must be between 1 and 16384 bytes"})
             return
+
+        raw = self.rfile.read(length)
+        ctype = (self.headers.get("Content-Type") or "").lower()
+        if "application/json" not in ctype:
+            self._send(415, {"status": "error", "message": "Content-Type must be application/json"})
+            return
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send(400, {"status": "error", "message": "invalid JSON body"})
+            return
+        if not isinstance(payload, dict):
+            self._send(400, {"status": "error", "message": "JSON body must be an object"})
+            return
+
+        uid = str(payload.get("uid") or payload.get("UID") or "").strip()
+        password = str(payload.get("password") or "").strip()
         result, status = generate_token(uid, password)
         self._send(status, result)
