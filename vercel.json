@@ -1,0 +1,16 @@
+{
+  "rewrites": [
+    { "source": "/api/token", "destination": "/api/ffjwt" },
+    { "source": "/token", "destination": "/api/ffjwt" },
+    { "source": "/api", "destination": "/api/ffjwt" },
+    { "source": "/api/public/token", "destination": "/api/ffjwt" },
+    { "source": "/shadman", "destination": "/api/ffjwt" },
+    { "source": "/", "destination": "/api/ffjwt" }
+  ],
+  "functions": {
+    "api/ffjwt.py": {
+      "maxDuration": 30,
+      "memory": 256
+    }
+  }
+}
